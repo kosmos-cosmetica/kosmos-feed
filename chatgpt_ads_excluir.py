@@ -4,8 +4,9 @@ Por qué existe (2/12/2026): OpenAI no actualiza el stock de los productos que y
 tiene cargados (la carga diaria por SFTP queda «completed» pero el índice sigue
 mostrando como disponibles productos agotados, y la API de cambios devuelve 503).
 Para no pagar clics a productos que no se pueden comprar, el grupo de anuncios
-excluye por item_id todo lo que hoy figura agotado en Tiendanube, más lo que
-OpenAI tiene cargado y ya no está publicado en la web.
+excluye por item_id todo lo que OpenAI tiene cargado y hoy no está en el CSV.
+Desde el 16/12/2026 el CSV ya no trae agotados, suscripciones ni accesorios/merch
+(ver chatgpt_feed.py), así que todo eso queda excluido de la campaña por esta vía.
 
 Lee el CSV que arma chatgpt_feed.py y reescribe el filtro completo del grupo.
 Necesita OPENAI_ADS_API_KEY. Solo toca el filtro de productos del grupo: no
@@ -70,7 +71,7 @@ def main():
                  % (len(quedan), MINIMO))
     pedir("POST", "/ad_groups/%s" % GRUPO,
           {"product_set": {"product_feed_id": FEED, "filters": filtros}})
-    print("ChatGPT Ads: %d productos en la campaña, %d excluidos (agotados o fuera de la web)."
+    print("ChatGPT Ads: %d productos en la campaña, %d excluidos (fuera del catálogo de hoy)."
           % (len(quedan), len(excluir)))
 
 

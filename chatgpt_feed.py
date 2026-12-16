@@ -25,6 +25,27 @@ CAMPOS = ["item_id", "title", "description", "url", "brand", "seller_name",
           "target_countries", "store_country", "group_id", "listing_has_variations",
           "variant_dict"]
 
+# Qué NO va a ChatGPT (16/12/2026, decisión de Federico): el catálogo es para
+# traer clientas nuevas de skincare, así que quedan afuera
+#   - las suscripciones del Club (categoría «SUSCRIPCIONES…» o «suscripción» en el nombre),
+#   - los accesorios y el merch (categoría ACCESORIOS) que no son además un
+#     producto o kit de skincare: neceser, gorra, funda, colita, espejo, vincha, pad…
+#     Los kits que traen un accesorio (parches, espejo) siguen porque también
+#     están en una categoría de skincare (OJOS, KITS, SERUMS, etc.),
+#   - las variantes sin stock: cuando vuelve el stock, vuelven solas al día siguiente.
+# Las preventas siguen mientras se puedan comprar.
+CAT_SUSCRIPCIONES = {39332209}
+CAT_ACCESORIOS = 15070488
+CAT_SKINCARE = {
+    14827964, 15070484, 40091953, 15070485, 15070486, 33645829, 40581381,  # limpiadores, exfoliantes, tónicos, serums, hidratantes, ojos, cejas
+    28436225, 26769802, 37582511,                                          # autobronceante, aceites, refills
+    39332205, 25637321, 15070487, 26177930, 22519111,                      # kits, primeros pasos, sets, packs, rutinas a medida
+    15027821, 15027822, 15027823, 15027824, 15027984, 15070466,            # preocupación y subcategorías
+}
+# Accesorios que SÍ queremos mostrar aunque estén solo en ACCESORIOS
+# (lanzamientos de enero-febrero 2027). Se buscan por nombre.
+ACCESORIOS_SI = re.compile(r"travel\s*set|puffy", re.I)
+
 
 def _get(path, **params):
     e = {k: os.environ.get(k, "").strip() for k in ("TN_STORE_ID", "TN_ACCESS_TOKEN", "TN_USER_AGENT")}
@@ -139,7 +160,7 @@ def productos():
     while True:
         lote = _get("/products", per_page=POR_PAGINA, page=pagina,
                        fields="id,name,description,handle,canonical_url,published,attributes,"
-                              "variants,images,free_shipping")
+                              "variants,images,free_shipping,categories")
         if not lote:
             break
         out += lote
@@ -149,11 +170,28 @@ def productos():
     return out
 
 
+def motivo_fuera(p, nombre):
+    """Devuelve por qué un producto no va a ChatGPT, o "" si va."""
+    cats = {c.get("id") if isinstance(c, dict) else c for c in (p.get("categories") or [])}
+    if cats & CAT_SUSCRIPCIONES or re.search(r"suscrip", nombre + " " + texto(p.get("handle")), re.I):
+        return "suscripción"
+    if CAT_ACCESORIOS in cats and not (cats & CAT_SKINCARE) and not ACCESORIOS_SI.search(nombre):
+        return "accesorio/merch"
+    return ""
+
+
+FUERA = {}  # producto → motivo, para el resumen
+
+
 def filas(prods):
     for p in prods:
         if not p.get("published"):
             continue
         nombre = texto(p.get("name")).strip()
+        motivo = motivo_fuera(p, nombre)
+        if motivo:
+            FUERA[nombre] = motivo
+            continue
         url = p.get("canonical_url") or "https://www.kosmoscosmetica.com/productos/%s/" % texto(p.get("handle"))
         imagenes = {i.get("id"): i.get("src") for i in (p.get("images") or []) if i.get("src")}
         orden = [i.get("src") for i in sorted(p.get("images") or [], key=lambda i: i.get("position") or 0) if i.get("src")]
@@ -174,7 +212,11 @@ def filas(prods):
             extra = [u.replace(",", "%2C") for u in orden if u != img][:9]
             maneja_stock = v.get("stock_management")
             stock = v.get("stock")
-            disponible = "out_of_stock" if (maneja_stock and stock is not None and stock <= 0) else "in_stock"
+            if maneja_stock and stock is not None and stock <= 0:
+                FUERA.setdefault("(variantes sin stock)", 0)
+                FUERA["(variantes sin stock)"] += 1
+                continue  # sin stock no va; vuelve sola cuando hay stock
+            disponible = "in_stock"
             yield {
                 "item_id": str(v.get("id")),
                 "title": titulo,
@@ -219,10 +261,15 @@ def main():
     # Que Google y otros buscadores no lo indexen. No bloquea a ChatGPT:
     # es un encabezado de respuesta, no un robots.txt que impida bajarlo.
     (SALIDA / "_headers").write_text("/*\n  X-Robots-Tag: noindex, nofollow\n", encoding="utf-8")
-    agot = sum(r["availability"] == "out_of_stock" for r in rs)
     promo = sum(bool(r["sale_price"]) for r in rs)
-    print("Feed: %d variantes (%d agotadas, %d con precio promocional) → %s"
-          % (len(rs), agot, promo, SALIDA / ARCHIVO))
+    sin_stock = FUERA.pop("(variantes sin stock)", 0)
+    print("Feed: %d variantes (%d con precio promocional) → %s" % (len(rs), promo, SALIDA / ARCHIVO))
+    print("Afuera: %d variantes sin stock; %d suscripciones; %d accesorios/merch"
+          % (sin_stock, sum(m == "suscripción" for m in FUERA.values()),
+             sum(m == "accesorio/merch" for m in FUERA.values())))
+    if "--resumen" in sys.argv:
+        for n, m in sorted(FUERA.items(), key=lambda x: (x[1], x[0])):
+            print("  fuera (%s): %s" % (m, n))
     if "--resumen" in sys.argv:
         for r in rs[:5]:
             print(" | ".join([r["item_id"], r["title"], r["price"], r["sale_price"], r["availability"], r["url"]]))
